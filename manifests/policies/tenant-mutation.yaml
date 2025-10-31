@@ -1,0 +1,113 @@
+# Kyverno ClusterPolicy: Mutate tenant workloads
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: mutate-tenant-workloads
+  annotations:
+    policies.kyverno.io/title: Mutate Tenant Workloads
+    policies.kyverno.io/category: Multi-Tenancy
+    policies.kyverno.io/subject: Pod
+    policies.kyverno.io/description: >-
+      Automatically injects tenant context into pods, including labels,
+      environment variables, and SPIRE agent socket volume.
+spec:
+  background: false
+  rules:
+    # Inject tenant labels
+    - name: add-tenant-labels
+      match:
+        any:
+          - resources:
+              kinds:
+                - Pod
+              namespaceSelector:
+                matchExpressions:
+                  - key: microseg.io/tenant
+                    operator: Exists
+      mutate:
+        patchStrategicMerge:
+          metadata:
+            labels:
+              +(tenant): "{{ request.namespace.labels.\"microseg.io/tenant\" }}"
+              +(microseg.io/managed): "true"
+              +(microseg.io/injected): "true"
+
+    # Inject tenant environment variables
+    - name: add-tenant-env
+      match:
+        any:
+          - resources:
+              kinds:
+                - Pod
+              namespaceSelector:
+                matchExpressions:
+                  - key: microseg.io/tenant
+                    operator: Exists
+      mutate:
+        patchStrategicMerge:
+          spec:
+            containers:
+              - (name): "*"
+                env:
+                  - name: TENANT_ID
+                    value: "{{ request.namespace.labels.\"microseg.io/tenant\" }}"
+                  - name: TENANT_NAMESPACE
+                    value: "{{ request.namespace }}"
+                  - name: SPIFFE_ENDPOINT_SOCKET
+                    value: "unix:///run/spire/sockets/agent.sock"
+
+    # Inject SPIRE agent socket volume
+    - name: add-spire-socket
+      match:
+        any:
+          - resources:
+              kinds:
+                - Pod
+              namespaceSelector:
+                matchExpressions:
+                  - key: microseg.io/tenant
+                    operator: Exists
+      preconditions:
+        all:
+          - key: "{{ request.object.metadata.annotations.\"microseg.io/spire-inject\" || 'true' }}"
+            operator: Equals
+            value: "true"
+      mutate:
+        patchStrategicMerge:
+          spec:
+            volumes:
+              - name: spire-agent-socket
+                hostPath:
+                  path: /run/spire/sockets
+                  type: Directory
+            containers:
+              - (name): "*"
+                volumeMounts:
+                  - name: spire-agent-socket
+                    mountPath: /run/spire/sockets
+                    readOnly: true
+
+    # Add security context
+    - name: add-security-context
+      match:
+        any:
+          - resources:
+              kinds:
+                - Pod
+              namespaceSelector:
+                matchExpressions:
+                  - key: microseg.io/tenant
+                    operator: Exists
+      mutate:
+        patchStrategicMerge:
+          spec:
+            containers:
+              - (name): "*"
+                +(securityContext):
+                  allowPrivilegeEscalation: false
+                  runAsNonRoot: true
+                  capabilities:
+                    drop:
+                      - ALL
+                  seccompProfile:
+                    type: RuntimeDefault

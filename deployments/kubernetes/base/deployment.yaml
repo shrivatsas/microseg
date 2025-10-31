@@ -1,0 +1,100 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: microseg-api
+  labels:
+    app: microseg-api
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: microseg-api
+  template:
+    metadata:
+      labels:
+        app: microseg-api
+    spec:
+      serviceAccountName: microseg-api
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000
+      containers:
+        - name: api-server
+          image: ghcr.io/your-org/microseg-api:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          env:
+            - name: MICROSEG_DB_HOST
+              valueFrom:
+                configMapKeyRef:
+                  name: microseg-config
+                  key: db_host
+            - name: MICROSEG_DB_PORT
+              valueFrom:
+                configMapKeyRef:
+                  name: microseg-config
+                  key: db_port
+            - name: MICROSEG_DB_NAME
+              valueFrom:
+                configMapKeyRef:
+                  name: microseg-config
+                  key: db_name
+            - name: MICROSEG_DB_USER
+              valueFrom:
+                secretKeyRef:
+                  name: microseg-db-credentials
+                  key: username
+            - name: MICROSEG_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: microseg-db-credentials
+                  key: password
+            - name: MICROSEG_KUBERNETES_IN_CLUSTER
+              value: "true"
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 1000m
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 1000
+            capabilities:
+              drop:
+                - ALL
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchExpressions:
+                    - key: app
+                      operator: In
+                      values:
+                        - microseg-api
+                topologyKey: kubernetes.io/hostname

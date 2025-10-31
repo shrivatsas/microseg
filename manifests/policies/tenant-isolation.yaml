@@ -1,0 +1,121 @@
+# Kyverno ClusterPolicy: Tenant Isolation Enforcement
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: enforce-tenant-isolation
+  annotations:
+    policies.kyverno.io/title: Enforce Tenant Isolation
+    policies.kyverno.io/category: Multi-Tenancy, Security
+    policies.kyverno.io/severity: high
+    policies.kyverno.io/subject: Pod, Deployment, StatefulSet, DaemonSet
+    policies.kyverno.io/description: >-
+      Enforces tenant isolation by preventing cross-tenant network policies,
+      requiring tenant labels, and blocking privileged containers.
+spec:
+  validationFailureAction: Enforce
+  background: true
+  rules:
+    # Rule 1: Deny cross-tenant network policies
+    - name: deny-cross-tenant-cilium-policy
+      match:
+        any:
+          - resources:
+              kinds:
+                - CiliumNetworkPolicy
+              namespaceSelector:
+                matchExpressions:
+                  - key: microseg.io/tenant
+                    operator: Exists
+      validate:
+        message: "Network policies cannot target resources in other tenant namespaces"
+        deny:
+          conditions:
+            any:
+              # Deny if ingress tries to select different tenant
+              - key: "{{ request.object.spec.ingress[].fromEndpoints[].matchLabels.tenant || '' }}"
+                operator: NotIn
+                value: ["{{ request.namespace.labels.\"microseg.io/tenant\" }}", ""]
+              # Deny if egress tries to select different tenant (except shared-services)
+              - key: "{{ request.object.spec.egress[].toEndpoints[].matchLabels.tenant || '' }}"
+                operator: NotIn
+                value: ["{{ request.namespace.labels.\"microseg.io/tenant\" }}", "", "shared-services"]
+
+    # Rule 2: Require tenant label on all workloads
+    - name: require-tenant-label
+      match:
+        any:
+          - resources:
+              kinds:
+                - Pod
+                - Deployment
+                - StatefulSet
+                - DaemonSet
+              namespaceSelector:
+                matchExpressions:
+                  - key: microseg.io/tenant
+                    operator: Exists
+      validate:
+        message: "All workloads must have a 'tenant' label matching the namespace tenant"
+        pattern:
+          metadata:
+            labels:
+              tenant: "{{ request.namespace.labels.\"microseg.io/tenant\" }}"
+
+    # Rule 3: Block host namespaces
+    - name: deny-host-namespaces
+      match:
+        any:
+          - resources:
+              kinds:
+                - Pod
+              namespaceSelector:
+                matchExpressions:
+                  - key: microseg.io/tenant
+                    operator: Exists
+      validate:
+        message: "Tenant pods cannot use host namespaces (network, PID, IPC)"
+        pattern:
+          spec:
+            =(hostNetwork): false
+            =(hostPID): false
+            =(hostIPC): false
+
+    # Rule 4: Block privileged containers
+    - name: deny-privileged-containers
+      match:
+        any:
+          - resources:
+              kinds:
+                - Pod
+              namespaceSelector:
+                matchExpressions:
+                  - key: microseg.io/tenant
+                    operator: Exists
+      validate:
+        message: "Tenant pods cannot run privileged containers"
+        pattern:
+          spec:
+            containers:
+              - =(securityContext):
+                  =(privileged): false
+                  =(allowPrivilegeEscalation): false
+                  =(capabilities):
+                    =(add): []
+
+    # Rule 5: Block host path volumes
+    - name: deny-host-path
+      match:
+        any:
+          - resources:
+              kinds:
+                - Pod
+              namespaceSelector:
+                matchExpressions:
+                  - key: microseg.io/tenant
+                    operator: Exists
+      validate:
+        message: "Tenant pods cannot use hostPath volumes"
+        pattern:
+          spec:
+            =(volumes):
+              - X(hostPath): null

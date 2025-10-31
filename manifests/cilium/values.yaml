@@ -1,0 +1,125 @@
+# Cilium Helm Values for Microsegmentation Platform
+
+# Enable eBPF-based datapath
+enableBPFMasquerade: true
+bpf:
+  masquerade: true
+  tproxy: true
+
+# Identity management
+identityAllocationMode: crd
+identityGCInterval: "15m0s"
+identityHeartbeatTimeout: "30m0s"
+
+# Policy enforcement
+policyEnforcementMode: default  # default deny
+enablePolicy: always
+
+# L7 proxy for application-layer policies
+l7Proxy: true
+enableL7Proxy: true
+
+# Hubble observability
+hubble:
+  enabled: true
+  listenAddress: ":4244"
+
+  relay:
+    enabled: true
+    replicas: 3
+    resources:
+      requests:
+        cpu: 200m
+        memory: 256Mi
+      limits:
+        cpu: 1000m
+        memory: 1Gi
+
+  ui:
+    enabled: true
+    replicas: 1
+    ingress:
+      enabled: false
+
+  metrics:
+    enabled:
+      - dns:query;ignoreAAAA
+      - drop
+      - tcp
+      - flow
+      - icmp
+      - http
+    serviceMonitor:
+      enabled: true
+
+# Networking configuration
+ipam:
+  mode: kubernetes
+
+tunnel: disabled
+autoDirectNodeRoutes: true
+enableIPv4: true
+enableIPv6: false
+
+# kube-proxy replacement for better performance
+kubeProxyReplacement: strict
+k8sServiceHost: ""  # Auto-detect
+k8sServicePort: ""  # Auto-detect
+
+# Encryption (WireGuard)
+encryption:
+  enabled: true
+  type: wireguard
+
+# Monitoring and metrics
+prometheus:
+  enabled: true
+  serviceMonitor:
+    enabled: true
+
+operator:
+  replicas: 3
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+
+# Agent resources
+resources:
+  requests:
+    cpu: 500m
+    memory: 512Mi
+  limits:
+    cpu: 2000m
+    memory: 2Gi
+
+# Security context
+securityContext:
+  privileged: true
+  capabilities:
+    ciliumAgent:
+      - CHOWN
+      - KILL
+      - NET_ADMIN
+      - NET_RAW
+      - IPC_LOCK
+      - SYS_ADMIN
+      - SYS_RESOURCE
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
+    cleanCiliumState:
+      - NET_ADMIN
+      - SYS_ADMIN
+      - SYS_RESOURCE
+
+# Rolling update strategy
+rollOutCiliumPods: true
+updateStrategy:
+  type: RollingUpdate
+  rollingUpdate:
+    maxUnavailable: 2

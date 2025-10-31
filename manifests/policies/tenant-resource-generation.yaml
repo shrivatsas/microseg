@@ -1,0 +1,206 @@
+# Kyverno ClusterPolicy: Auto-generate tenant resources
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: generate-tenant-resources
+  annotations:
+    policies.kyverno.io/title: Generate Tenant Resources
+    policies.kyverno.io/category: Multi-Tenancy
+    policies.kyverno.io/subject: Namespace
+    policies.kyverno.io/description: >-
+      Automatically generates required resources when a new tenant namespace is created,
+      including default-deny network policies, DNS policies, resource quotas, and limit ranges.
+spec:
+  background: true
+  rules:
+    # Generate default-deny Cilium network policy
+    - name: generate-default-deny
+      match:
+        any:
+          - resources:
+              kinds:
+                - Namespace
+              selector:
+                matchLabels:
+                  microseg.io/tenant: "*"
+      generate:
+        apiVersion: cilium.io/v2
+        kind: CiliumNetworkPolicy
+        name: default-deny-all
+        namespace: "{{ request.object.metadata.name }}"
+        synchronize: true
+        data:
+          spec:
+            description: "Default deny all ingress and egress traffic"
+            endpointSelector: {}
+            ingress: []
+            egress: []
+
+    # Generate DNS allow policy
+    - name: generate-allow-dns
+      match:
+        any:
+          - resources:
+              kinds:
+                - Namespace
+              selector:
+                matchLabels:
+                  microseg.io/tenant: "*"
+      generate:
+        apiVersion: cilium.io/v2
+        kind: CiliumNetworkPolicy
+        name: allow-dns
+        namespace: "{{ request.object.metadata.name }}"
+        synchronize: true
+        data:
+          spec:
+            description: "Allow DNS queries to kube-dns"
+            endpointSelector: {}
+            egress:
+              - toEndpoints:
+                  - matchLabels:
+                      k8s:io.kubernetes.pod.namespace: kube-system
+                      k8s-app: kube-dns
+                toPorts:
+                  - ports:
+                      - port: "53"
+                        protocol: UDP
+                    rules:
+                      dns:
+                        - matchPattern: "*"
+
+    # Generate allow internal communication policy
+    - name: generate-allow-internal
+      match:
+        any:
+          - resources:
+              kinds:
+                - Namespace
+              selector:
+                matchLabels:
+                  microseg.io/tenant: "*"
+      generate:
+        apiVersion: cilium.io/v2
+        kind: CiliumNetworkPolicy
+        name: allow-internal
+        namespace: "{{ request.object.metadata.name }}"
+        synchronize: true
+        data:
+          spec:
+            description: "Allow internal pod-to-pod communication within tenant"
+            endpointSelector:
+              matchLabels:
+                tenant: "{{ request.object.metadata.labels.\"microseg.io/tenant\" }}"
+            ingress:
+              - fromEndpoints:
+                  - matchLabels:
+                      tenant: "{{ request.object.metadata.labels.\"microseg.io/tenant\" }}"
+                      k8s:io.kubernetes.pod.namespace: "{{ request.object.metadata.name }}"
+            egress:
+              - toEndpoints:
+                  - matchLabels:
+                      tenant: "{{ request.object.metadata.labels.\"microseg.io/tenant\" }}"
+                      k8s:io.kubernetes.pod.namespace: "{{ request.object.metadata.name }}"
+
+    # Generate resource quota
+    - name: generate-resource-quota
+      match:
+        any:
+          - resources:
+              kinds:
+                - Namespace
+              selector:
+                matchLabels:
+                  microseg.io/tenant: "*"
+      generate:
+        apiVersion: v1
+        kind: ResourceQuota
+        name: tenant-quota
+        namespace: "{{ request.object.metadata.name }}"
+        synchronize: true
+        data:
+          spec:
+            hard:
+              requests.cpu: "{{ request.object.metadata.annotations.\"microseg.io/quota-cpu\" || '10' }}"
+              requests.memory: "{{ request.object.metadata.annotations.\"microseg.io/quota-memory\" || '20Gi' }}"
+              limits.cpu: "{{ request.object.metadata.annotations.\"microseg.io/limit-cpu\" || '20' }}"
+              limits.memory: "{{ request.object.metadata.annotations.\"microseg.io/limit-memory\" || '40Gi' }}"
+              persistentvolumeclaims: "{{ request.object.metadata.annotations.\"microseg.io/quota-pvcs\" || '10' }}"
+              services.loadbalancers: "{{ request.object.metadata.annotations.\"microseg.io/quota-lbs\" || '2' }}"
+              pods: "{{ request.object.metadata.annotations.\"microseg.io/quota-pods\" || '100' }}"
+
+    # Generate limit range
+    - name: generate-limit-range
+      match:
+        any:
+          - resources:
+              kinds:
+                - Namespace
+              selector:
+                matchLabels:
+                  microseg.io/tenant: "*"
+      generate:
+        apiVersion: v1
+        kind: LimitRange
+        name: tenant-limits
+        namespace: "{{ request.object.metadata.name }}"
+        synchronize: true
+        data:
+          spec:
+            limits:
+              - default:
+                  cpu: "500m"
+                  memory: "512Mi"
+                defaultRequest:
+                  cpu: "100m"
+                  memory: "128Mi"
+                type: Container
+              - max:
+                  cpu: "4"
+                  memory: "8Gi"
+                min:
+                  cpu: "50m"
+                  memory: "64Mi"
+                type: Container
+
+    # Generate network policy exception for shared services
+    - name: generate-shared-services-access
+      match:
+        any:
+          - resources:
+              kinds:
+                - Namespace
+              selector:
+                matchLabels:
+                  microseg.io/tenant: "*"
+      generate:
+        apiVersion: cilium.io/v2
+        kind: CiliumNetworkPolicy
+        name: allow-shared-services
+        namespace: "{{ request.object.metadata.name }}"
+        synchronize: true
+        data:
+          spec:
+            description: "Allow access to shared services (logging, monitoring)"
+            endpointSelector:
+              matchLabels:
+                tenant: "{{ request.object.metadata.labels.\"microseg.io/tenant\" }}"
+            egress:
+              # Allow to logging service
+              - toEndpoints:
+                  - matchLabels:
+                      k8s:io.kubernetes.pod.namespace: shared-services
+                      app: logging
+                toPorts:
+                  - ports:
+                      - port: "9200"
+                        protocol: TCP
+              # Allow to metrics service
+              - toEndpoints:
+                  - matchLabels:
+                      k8s:io.kubernetes.pod.namespace: shared-services
+                      app: metrics
+                toPorts:
+                  - ports:
+                      - port: "9090"
+                        protocol: TCP

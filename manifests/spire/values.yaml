@@ -1,0 +1,168 @@
+# SPIRE Helm Values for Microsegmentation Platform
+
+global:
+  spire:
+    trustDomain: "microseg.local"
+    clusterName: "microseg-cluster"
+
+# SPIRE Server configuration
+spire-server:
+  enabled: true
+  replicaCount: 3
+
+  image:
+    registry: ghcr.io
+    repository: spiffe/spire-server
+    tag: "1.8.7"
+
+  resources:
+    requests:
+      cpu: 200m
+      memory: 256Mi
+    limits:
+      cpu: 1000m
+      memory: 1Gi
+
+  # Persistence for server data
+  persistence:
+    enabled: true
+    size: 10Gi
+    storageClass: ""  # Use default storage class
+
+  # Data store configuration (PostgreSQL)
+  dataStore:
+    sql:
+      plugin_data:
+        database_type: "postgres"
+        connection_string: "host=postgres.spire-system.svc port=5432 dbname=spire user=spire password=CHANGE_ME sslmode=disable"
+
+  # CA configuration
+  ca:
+    subject:
+      country: "US"
+      organization: "Microsegmentation Platform"
+      commonName: "SPIRE CA"
+    ttl: "87600h"  # 10 years
+
+  # Default SVID TTL
+  defaultX509SvidTtl: "1h"
+  defaultJwtSvidTtl: "5m"
+
+  # Node attestation
+  nodeAttestor:
+    k8sPsat:
+      enabled: true
+      serviceAccountAllowList:
+        - "spire-system:spire-agent"
+
+  # Notifier for bundle updates
+  notifier:
+    k8sbundle:
+      enabled: true
+      namespace: "spire-system"
+
+  # High availability
+  podDisruptionBudget:
+    enabled: true
+    minAvailable: 2
+
+  # Service monitor for Prometheus
+  serviceMonitor:
+    enabled: true
+
+  # Service configuration
+  service:
+    type: ClusterIP
+    annotations: {}
+
+# SPIRE Agent configuration
+spire-agent:
+  enabled: true
+
+  image:
+    registry: ghcr.io
+    repository: spiffe/spire-agent
+    tag: "1.8.7"
+
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+
+  # Socket path for workload API
+  socketPath: "/run/spire/sockets/agent.sock"
+
+  # Node attestation
+  nodeAttestor:
+    k8sPsat:
+      enabled: true
+      cluster: "microseg-cluster"
+
+  # Workload attestation
+  workloadAttestors:
+    k8s:
+      enabled: true
+      skipKubeletVerification: true
+    unix:
+      enabled: true
+
+  # Health check configuration
+  healthChecks:
+    port: 8080
+
+  # Service monitor for Prometheus
+  serviceMonitor:
+    enabled: true
+
+  # Security context
+  securityContext:
+    hostPID: true
+    hostNetwork: true
+
+# SPIRE Controller Manager (for CRDs)
+spire-controller-manager:
+  enabled: true
+
+  image:
+    registry: ghcr.io
+    repository: spiffe/spire-controller-manager
+    tag: "0.4.0"
+
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+
+  # Enable ClusterSPIFFEID CRD
+  clusterSPIFFEIDs:
+    enabled: true
+
+  # Webhook configuration
+  validatingWebhookConfiguration:
+    enabled: true
+    failurePolicy: Fail
+
+# PostgreSQL for SPIRE Server data store
+postgresql:
+  enabled: true
+  auth:
+    username: spire
+    password: CHANGE_ME
+    database: spire
+  primary:
+    resources:
+      requests:
+        cpu: 200m
+        memory: 256Mi
+      limits:
+        cpu: 1000m
+        memory: 1Gi
+    persistence:
+      enabled: true
+      size: 10Gi

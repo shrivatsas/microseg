@@ -1,0 +1,435 @@
+version: '3'
+
+vars:
+  PROJECT_NAME: microseg
+  GO_VERSION: "1.22"
+  DOCKER_REGISTRY: ghcr.io/your-org
+  IMAGE_TAG:
+    sh: git describe --tags --always --dirty 2>/dev/null || echo "dev"
+  KUBECONFIG: "~/.kube/config"
+  NAMESPACE: microseg-system
+
+env:
+  CGO_ENABLED: 0
+  GOOS: linux
+  GOARCH: amd64
+
+tasks:
+  # Development tasks
+  default:
+    desc: Show available tasks
+    cmds:
+      - task --list
+
+  setup:
+    desc: Setup development environment
+    cmds:
+      - task: install-tools
+      - task: install-deps
+      - echo "✅ Development environment ready"
+
+  install-tools:
+    desc: Install required development tools
+    cmds:
+      - |
+        echo "📦 Installing development tools..."
+        go install github.com/golangci/golangci-lint/cmd/golangci-lint@latest
+        go install github.com/swaggo/swag/cmd/swag@latest
+        go install github.com/cosmtrek/air@latest
+        go install sigs.k8s.io/kustomize/kustomize/v5@latest
+
+        # Check if Helm is installed
+        if ! command -v helm &> /dev/null; then
+          echo "Installing Helm..."
+          curl https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
+        fi
+
+        # Check if kubectl is installed
+        if ! command -v kubectl &> /dev/null; then
+          echo "⚠️  kubectl not found. Please install kubectl manually."
+        fi
+
+        echo "✅ Tools installed"
+
+  install-deps:
+    desc: Install Go dependencies
+    cmds:
+      - go mod download
+      - go mod tidy
+
+  # Build tasks
+  build:
+    desc: Build all binaries
+    cmds:
+      - task: build-api
+      - task: build-cli
+
+  build-api:
+    desc: Build API server binary
+    cmds:
+      - |
+        echo "🔨 Building API server..."
+        go build -o bin/microseg-api \
+          -ldflags "-X main.version={{.IMAGE_TAG}} -X main.buildTime=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+          ./cmd/api-server
+        echo "✅ API server built: bin/microseg-api"
+
+  build-cli:
+    desc: Build CLI binary
+    cmds:
+      - |
+        echo "🔨 Building CLI..."
+        go build -o bin/microseg-cli \
+          -ldflags "-X main.version={{.IMAGE_TAG}}" \
+          ./cmd/cli
+        echo "✅ CLI built: bin/microseg-cli"
+
+  # Docker tasks
+  docker:build:
+    desc: Build all Docker images
+    cmds:
+      - task: docker:build-api
+
+  docker:build-api:
+    desc: Build API server Docker image
+    cmds:
+      - |
+        echo "🐳 Building API server image..."
+        docker build \
+          -t {{.DOCKER_REGISTRY}}/microseg-api:{{.IMAGE_TAG}} \
+          -t {{.DOCKER_REGISTRY}}/microseg-api:latest \
+          -f deployments/docker/Dockerfile.api \
+          .
+        echo "✅ Image built: {{.DOCKER_REGISTRY}}/microseg-api:{{.IMAGE_TAG}}"
+
+  docker:push:
+    desc: Push Docker images to registry
+    cmds:
+      - |
+        echo "📤 Pushing images..."
+        docker push {{.DOCKER_REGISTRY}}/microseg-api:{{.IMAGE_TAG}}
+        docker push {{.DOCKER_REGISTRY}}/microseg-api:latest
+        echo "✅ Images pushed"
+
+  # Testing tasks
+  test:
+    desc: Run all tests
+    cmds:
+      - task: test-unit
+      - task: test-integration
+
+  test-unit:
+    desc: Run unit tests
+    cmds:
+      - |
+        echo "🧪 Running unit tests..."
+        go test -v -race -coverprofile=coverage.out -covermode=atomic ./...
+        echo "✅ Unit tests passed"
+
+  test-integration:
+    desc: Run integration tests
+    cmds:
+      - |
+        echo "🧪 Running integration tests..."
+        go test -v -tags=integration ./test/integration/...
+        echo "✅ Integration tests passed"
+
+  test-e2e:
+    desc: Run end-to-end tests
+    cmds:
+      - |
+        echo "🧪 Running E2E tests..."
+        go test -v -tags=e2e ./test/e2e/...
+        echo "✅ E2E tests passed"
+
+  test-coverage:
+    desc: Generate test coverage report
+    cmds:
+      - go test -coverprofile=coverage.out ./...
+      - go tool cover -html=coverage.out -o coverage.html
+      - echo "📊 Coverage report: coverage.html"
+
+  # Linting and formatting
+  lint:
+    desc: Run linters
+    cmds:
+      - |
+        echo "🔍 Running linters..."
+        golangci-lint run --timeout=5m
+        echo "✅ Linting passed"
+
+  fmt:
+    desc: Format code
+    cmds:
+      - go fmt ./...
+      - echo "✅ Code formatted"
+
+  vet:
+    desc: Run go vet
+    cmds:
+      - go vet ./...
+      - echo "✅ go vet passed"
+
+  check:
+    desc: Run all checks (fmt, vet, lint, test)
+    cmds:
+      - task: fmt
+      - task: vet
+      - task: lint
+      - task: test-unit
+
+  # Kubernetes deployment tasks
+  k8s:install-deps:
+    desc: Install platform dependencies (Cilium, Kyverno, SPIRE)
+    cmds:
+      - task: k8s:install-cilium
+      - task: k8s:install-kyverno
+      - task: k8s:install-spire
+      - task: k8s:install-cert-manager
+
+  k8s:install-cilium:
+    desc: Install Cilium CNI
+    cmds:
+      - |
+        echo "🔧 Installing Cilium..."
+        helm repo add cilium https://helm.cilium.io/
+        helm repo update
+        helm upgrade --install cilium cilium/cilium \
+          --version 1.14.5 \
+          --namespace kube-system \
+          --values manifests/cilium/values.yaml \
+          --wait
+        echo "✅ Cilium installed"
+
+  k8s:install-kyverno:
+    desc: Install Kyverno policy engine
+    cmds:
+      - |
+        echo "🔧 Installing Kyverno..."
+        helm repo add kyverno https://kyverno.github.io/kyverno/
+        helm repo update
+        helm upgrade --install kyverno kyverno/kyverno \
+          --version 3.1.0 \
+          --namespace kyverno \
+          --create-namespace \
+          --values manifests/kyverno/values.yaml \
+          --wait
+        echo "✅ Kyverno installed"
+
+  k8s:install-spire:
+    desc: Install SPIRE for workload identity
+    cmds:
+      - |
+        echo "🔧 Installing SPIRE..."
+        helm repo add spiffe https://spiffe.github.io/helm-charts-hardened/
+        helm repo update
+        helm upgrade --install spire spiffe/spire \
+          --version 0.18.0 \
+          --namespace spire-system \
+          --create-namespace \
+          --values manifests/spire/values.yaml \
+          --wait
+        echo "✅ SPIRE installed"
+
+  k8s:install-cert-manager:
+    desc: Install cert-manager
+    cmds:
+      - |
+        echo "🔧 Installing cert-manager..."
+        helm repo add jetstack https://charts.jetstack.io
+        helm repo update
+        helm upgrade --install cert-manager jetstack/cert-manager \
+          --version 1.13.0 \
+          --namespace cert-manager \
+          --create-namespace \
+          --set installCRDs=true \
+          --wait
+        echo "✅ cert-manager installed"
+
+  k8s:deploy:
+    desc: Deploy microsegmentation platform
+    cmds:
+      - |
+        echo "🚀 Deploying microsegmentation platform..."
+        kubectl create namespace {{.NAMESPACE}} --dry-run=client -o yaml | kubectl apply -f -
+        kubectl apply -k deployments/kubernetes/overlays/dev
+        echo "✅ Platform deployed to namespace: {{.NAMESPACE}}"
+
+  k8s:deploy-policies:
+    desc: Deploy default policies
+    cmds:
+      - |
+        echo "📋 Deploying policies..."
+        kubectl apply -f manifests/policies/
+        echo "✅ Policies deployed"
+
+  k8s:status:
+    desc: Check deployment status
+    cmds:
+      - |
+        echo "📊 Checking deployment status..."
+        echo ""
+        echo "=== Cilium Status ==="
+        cilium status || echo "Cilium CLI not installed"
+        echo ""
+        echo "=== Kyverno Status ==="
+        kubectl get pods -n kyverno
+        echo ""
+        echo "=== SPIRE Status ==="
+        kubectl get pods -n spire-system
+        echo ""
+        echo "=== Microseg Status ==="
+        kubectl get pods -n {{.NAMESPACE}}
+
+  k8s:logs:
+    desc: Show API server logs
+    cmds:
+      - kubectl logs -n {{.NAMESPACE}} -l app=microseg-api --tail=100 -f
+
+  k8s:delete:
+    desc: Delete microsegmentation platform
+    cmds:
+      - kubectl delete -k deployments/kubernetes/overlays/dev
+      - kubectl delete namespace {{.NAMESPACE}}
+
+  # Development server
+  dev:
+    desc: Run API server in development mode with hot reload
+    cmds:
+      - |
+        echo "🔥 Starting development server..."
+        air -c .air.toml
+
+  dev:api:
+    desc: Run API server locally
+    cmds:
+      - |
+        echo "🚀 Starting API server..."
+        go run ./cmd/api-server
+
+  # Database tasks
+  db:migrate:
+    desc: Run database migrations
+    cmds:
+      - |
+        echo "🗄️  Running migrations..."
+        go run ./cmd/api-server migrate up
+        echo "✅ Migrations complete"
+
+  db:migrate-down:
+    desc: Rollback database migrations
+    cmds:
+      - |
+        echo "🗄️  Rolling back migrations..."
+        go run ./cmd/api-server migrate down
+        echo "✅ Migrations rolled back"
+
+  db:seed:
+    desc: Seed database with sample data
+    cmds:
+      - |
+        echo "🌱 Seeding database..."
+        go run ./scripts/seed.go
+        echo "✅ Database seeded"
+
+  # Documentation tasks
+  docs:generate:
+    desc: Generate API documentation
+    cmds:
+      - |
+        echo "📚 Generating API docs..."
+        swag init -g cmd/api-server/main.go -o docs/swagger
+        echo "✅ API docs generated: docs/swagger"
+
+  docs:serve:
+    desc: Serve documentation locally
+    cmds:
+      - |
+        echo "📖 Serving documentation at http://localhost:8080"
+        cd docs && python3 -m http.server 8080
+
+  # Utility tasks
+  clean:
+    desc: Clean build artifacts
+    cmds:
+      - rm -rf bin/
+      - rm -rf coverage.out coverage.html
+      - go clean -cache -testcache
+      - echo "✅ Cleaned"
+
+  version:
+    desc: Show version information
+    cmds:
+      - |
+        echo "Project: {{.PROJECT_NAME}}"
+        echo "Version: {{.IMAGE_TAG}}"
+        echo "Go Version: {{.GO_VERSION}}"
+
+  # Tenant management tasks
+  tenant:create:
+    desc: Create a new tenant (usage: task tenant:create TENANT_ID=acme)
+    cmds:
+      - |
+        if [ -z "{{.TENANT_ID}}" ]; then
+          echo "❌ Error: TENANT_ID is required"
+          echo "Usage: task tenant:create TENANT_ID=acme"
+          exit 1
+        fi
+        ./bin/microseg-cli tenant create \
+          --id={{.TENANT_ID}} \
+          --name="{{.TENANT_ID}}" \
+          --tier=standard
+
+  tenant:list:
+    desc: List all tenants
+    cmds:
+      - ./bin/microseg-cli tenant list
+
+  tenant:delete:
+    desc: Delete a tenant (usage: task tenant:delete TENANT_ID=acme)
+    cmds:
+      - |
+        if [ -z "{{.TENANT_ID}}" ]; then
+          echo "❌ Error: TENANT_ID is required"
+          echo "Usage: task tenant:delete TENANT_ID=acme"
+          exit 1
+        fi
+        ./bin/microseg-cli tenant delete --id={{.TENANT_ID}}
+
+  # Demo and testing
+  demo:setup:
+    desc: Setup demo environment with sample tenants
+    cmds:
+      - task: build-cli
+      - |
+        echo "🎬 Setting up demo environment..."
+        ./scripts/demo-setup.sh
+        echo "✅ Demo environment ready"
+
+  demo:teardown:
+    desc: Teardown demo environment
+    cmds:
+      - |
+        echo "🧹 Tearing down demo environment..."
+        ./scripts/demo-teardown.sh
+        echo "✅ Demo environment cleaned"
+
+  # CI/CD tasks
+  ci:
+    desc: Run CI checks (used in GitHub Actions)
+    cmds:
+      - task: fmt
+      - task: vet
+      - task: lint
+      - task: test-unit
+      - task: build
+
+  release:
+    desc: Create a new release
+    cmds:
+      - |
+        echo "🚀 Creating release {{.IMAGE_TAG}}..."
+        task: build
+        task: docker:build
+        task: docker:push
+        echo "✅ Release {{.IMAGE_TAG}} complete"

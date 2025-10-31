@@ -1,0 +1,125 @@
+# Kyverno Helm Values for Microsegmentation Platform
+
+replicaCount: 3
+
+# Resource configuration
+resources:
+  limits:
+    memory: 2Gi
+    cpu: 2000m
+  requests:
+    memory: 512Mi
+    cpu: 500m
+
+# High availability configuration
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+
+# Admission controller configuration
+admissionController:
+  replicas: 3
+
+  rbac:
+    create: true
+
+  serviceMonitor:
+    enabled: true
+
+# Background controller for existing resources
+backgroundController:
+  enabled: true
+  replicas: 2
+
+  resources:
+    limits:
+      memory: 1Gi
+      cpu: 1000m
+    requests:
+      memory: 256Mi
+      cpu: 200m
+
+# Cleanup controller for policy reports
+cleanupController:
+  enabled: true
+  replicas: 2
+
+# Reports controller
+reportsController:
+  enabled: true
+  replicas: 2
+
+# Policy configuration
+config:
+  # Webhook timeout
+  webhookTimeout: 10
+
+  # Resource filters (exclude kube-system, etc.)
+  resourceFilters:
+    - "[Event,*,*]"
+    - "[*,kube-system,*]"
+    - "[*,kube-public,*]"
+    - "[*,kube-node-lease,*]"
+    - "[Node,*,*]"
+    - "[APIService,*,*]"
+    - "[TokenReview,*,*]"
+    - "[SubjectAccessReview,*,*]"
+    - "[SelfSubjectAccessReview,*,*]"
+    - "[Binding,*,*]"
+    - "[ReplicaSet,*,*]"
+    - "[ReportChangeRequest,*,*]"
+    - "[ClusterReportChangeRequest,*,*]"
+
+# Features
+features:
+  policyExceptions:
+    enabled: true
+
+  admissionReports:
+    enabled: true
+
+  backgroundScan:
+    enabled: true
+    interval: 1h
+
+# Logging
+logging:
+  verbosity: 2
+  format: json
+
+# Metrics
+metricsConfig:
+  enabled: true
+  serviceMonitor:
+    enabled: true
+
+# Security
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 1000
+  fsGroup: 1000
+
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop:
+      - ALL
+  readOnlyRootFilesystem: true
+  runAsNonRoot: true
+  runAsUser: 1000
+  seccompProfile:
+    type: RuntimeDefault
+
+# Anti-affinity for high availability
+podAntiAffinity:
+  enabled: true
+  preferredDuringSchedulingIgnoredDuringExecution:
+    - weight: 100
+      podAffinityTerm:
+        labelSelector:
+          matchExpressions:
+            - key: app.kubernetes.io/name
+              operator: In
+              values:
+                - kyverno
+        topologyKey: kubernetes.io/hostname
